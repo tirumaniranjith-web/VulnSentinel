@@ -1,7 +1,9 @@
 """Central scanner tool catalog and real-time availability probing."""
 
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
+import time
 
 from core.config import get_settings
 from scanner_adapters.base import ScannerHealthStatus, ScannerMetadata
@@ -44,6 +46,7 @@ class ScannerRegistry:
 
     def __init__(self, tools: tuple[ScannerMetadata, ...] = CATALOG_TOOLS) -> None:
         self._tools: dict[str, ScannerMetadata] = {tool.name: tool for tool in tools}
+        self._cached_probe: tuple[float, list[ScannerHealthStatus]] | None = None
 
     def list_tools(self) -> list[ScannerMetadata]:
         """Return all registered tools ordered by installation priority."""
@@ -163,11 +166,19 @@ class ScannerRegistry:
                 message=str(exc),
             )
 
-    def probe_all(self) -> list[ScannerHealthStatus]:
-        """Probe every registered tool and return live availability status."""
+    def probe_all(self, *, use_cache: bool = True) -> list[ScannerHealthStatus]:
+        """Probe every registered tool concurrently and cache briefly to keep UI fast."""
+        now = time.monotonic()
+        if use_cache and self._cached_probe is not None and (now - self._cached_probe[0]) < 15.0:
+            return self._cached_probe[1]
+
         settings = get_settings()
         docker_status = DockerRunner.is_daemon_available() if settings.docker_enabled else (False, "Disabled")
-        return [self.probe_tool(tool, docker_status=docker_status) for tool in self.list_tools()]
+        tools = self.list_tools()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda t: self.probe_tool(t, docker_status=docker_status), tools))
+        self._cached_probe = (now, results)
+        return results
 
 
 @lru_cache(maxsize=1)

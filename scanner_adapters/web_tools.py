@@ -436,7 +436,7 @@ class ZapAdapter(ScannerAdapter):
                 resp = httpx.get(
                     f"{settings.zap_api_url.rstrip('/')}/JSON/core/view/version/",
                     params=params,
-                    timeout=5.0,
+                    timeout=1.5,
                 )
                 if resp.is_success:
                     ver = resp.json().get("version", "unknown")
@@ -667,7 +667,7 @@ class BurpSuiteAdapter(ScannerAdapter):
                 message="BURP_API_URL / BURP_API_KEY not configured.",
             )
         try:
-            resp = httpx.get(f"{settings.burp_api_url.rstrip('/')}/v0.1/", timeout=5.0)
+            resp = httpx.get(f"{settings.burp_api_url.rstrip('/')}/v0.1/", timeout=1.5)
             return ScannerHealthStatus(
                 name="burp",
                 display_name="Burp Suite Pro/Enterprise",

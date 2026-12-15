@@ -30,7 +30,7 @@ def sync_scanner_inventory(
     db: Session = Depends(get_db),
 ) -> list[ScannerStatusResponse]:
     """Probe all registered tools and persist availability snapshot into scanner_tools."""
-    statuses = get_scanner_registry().probe_all()
+    statuses = get_scanner_registry().probe_all(use_cache=False)
     for item in statuses:
         existing = db.scalar(select(ScannerTool).where(ScannerTool.name == item.name))
         if existing is None:

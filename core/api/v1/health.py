@@ -24,7 +24,7 @@ def check_database(db: Session) -> dict[str, str | bool]:
 
 def check_redis(redis_url: str) -> dict[str, str | bool]:
     try:
-        client = Redis.from_url(redis_url, socket_connect_timeout=1.5, socket_timeout=1.5)
+        client = Redis.from_url(redis_url, socket_connect_timeout=0.8, socket_timeout=0.8)
         ok = bool(client.ping())
         client.close()
         return {"healthy": ok, "detail": "Redis PING succeeded" if ok else "Redis PING failed"}

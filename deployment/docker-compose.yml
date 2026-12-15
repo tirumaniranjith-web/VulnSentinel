@@ -39,6 +39,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
+      USE_INPROCESS_RUNNER: "false"
+      LOCAL_NO_AUTH_MODE: "true"
+      ALLOW_PRIVATE_NETWORK_TARGETS: "true"
       ZAP_API_URL: http://zap:8090
       ZAP_API_KEY: ${ZAP_API_KEY:-vulnsentinel-zap-dev-key}
       ZAP_PROXY_URL: http://zap:8090
@@ -69,6 +72,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
+      USE_INPROCESS_RUNNER: "false"
+      LOCAL_NO_AUTH_MODE: "true"
+      ALLOW_PRIVATE_NETWORK_TARGETS: "true"
       ZAP_API_URL: http://zap:8090
       ZAP_API_KEY: ${ZAP_API_KEY:-vulnsentinel-zap-dev-key}
       ZAP_PROXY_URL: http://zap:8090

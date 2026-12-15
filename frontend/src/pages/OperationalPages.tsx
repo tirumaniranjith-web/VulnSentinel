@@ -1,20 +1,18 @@
 import { FormEvent, useEffect, useState } from "react";
-import { apiClient, EvidenceItem, ProjectItem, ReportItem, ScannerStatus, UserAccount } from "../api/client";
+import { apiClient, EvidenceItem, ReportItem, ScannerStatus, TargetOverviewItem } from "../api/client";
 
 export function ScannersPage({
-  token,
   scanners,
   onRefresh,
   onError,
 }: {
-  token: string;
   scanners: ScannerStatus[];
   onRefresh: () => void;
   onError: (msg: string) => void;
 }) {
   const handleSync = async () => {
     try {
-      await apiClient.syncScanners(token);
+      await apiClient.syncScanners();
       onRefresh();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Sync failed");
@@ -23,7 +21,10 @@ export function ScannersPage({
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
+      <div className="flex justify-between items-center">
+        <p className="text-xs text-slate-500">
+          Every scanner listed as <strong>ready</strong> runs automatically during matching assessments.
+        </p>
         <button onClick={() => void handleSync()} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium">
           Probe & Sync Scanner Inventory
         </button>
@@ -98,38 +99,38 @@ export function EvidencePage({ evidence }: { evidence: EvidenceItem[] }) {
 }
 
 export function ReportingPage({
-  token,
-  projects,
+  targets,
   reports,
   onChanged,
   onError,
 }: {
-  token: string;
-  projects: ProjectItem[];
+  targets: TargetOverviewItem[];
   reports: ReportItem[];
   onChanged: () => void;
   onError: (msg: string) => void;
 }) {
-  const [projectId, setProjectId] = useState("");
+  const [targetId, setTargetId] = useState("");
   const [templateType, setTemplateType] = useState("consolidated_vapt");
   const [format, setFormat] = useState("pdf");
-  const [clientName, setClientName] = useState("Acme Corp");
+  const [clientName, setClientName] = useState("Assessment Client");
   const [orgName, setOrgName] = useState("VulnSentinel Security");
-  const [preparedBy, setPreparedBy] = useState("Lead Security Assessor");
+  const [preparedBy, setPreparedBy] = useState("Security Assessor");
 
   useEffect(() => {
-    if (!projectId && projects.length > 0) setProjectId(projects[0].id);
-  }, [projects, projectId]);
+    if (!targetId && targets.length > 0) setTargetId(targets[0].id);
+  }, [targets, targetId]);
 
   const handleGenerate = async (e: FormEvent) => {
     e.preventDefault();
-    if (!projectId) {
-      onError("Create a project before generating a report.");
+    const targetObj = targets.find((t) => t.id === targetId);
+    if (!targetObj) {
+      onError("Run at least one scan before generating a report.");
       return;
     }
     try {
-      await apiClient.generateReport(token, {
-        project_id: projectId,
+      await apiClient.generateReport({
+        project_id: targetObj.project_id,
+        target_id: targetObj.id,
         template_type: templateType,
         format,
         client_name: clientName,
@@ -144,10 +145,10 @@ export function ReportingPage({
 
   return (
     <div className="space-y-6">
-      <form onSubmit={handleGenerate} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
-        <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm">
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>{p.name}</option>
+      <form onSubmit={(e) => void handleGenerate(e)} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
+        <select value={targetId} onChange={(e) => setTargetId(e.target.value)} className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm">
+          {targets.map((t) => (
+            <option key={t.id} value={t.id}>{t.uri_or_identifier} ({t.finding_count} findings)</option>
           ))}
         </select>
         <select value={templateType} onChange={(e) => setTemplateType(e.target.value)} className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm">
@@ -159,8 +160,8 @@ export function ReportingPage({
           <option value="consolidated_vapt">Consolidated Security Assessment</option>
         </select>
         <select value={format} onChange={(e) => setFormat(e.target.value)} className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm">
-          <option value="pdf">PDF (CERT-In-style)</option>
-          <option value="docx">DOCX (Editable)</option>
+          <option value="pdf">PDF (With Embedded Screenshots)</option>
+          <option value="docx">DOCX (Editable With Screenshots)</option>
           <option value="json">JSON</option>
           <option value="csv">CSV</option>
         </select>
@@ -195,78 +196,6 @@ export function ReportingPage({
                     Download
                   </a>
                 </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-export function SettingsPage({ token, onError }: { token: string; onError: (msg: string) => void }) {
-  const [users, setUsers] = useState<UserAccount[]>([]);
-  const [email, setEmail] = useState("");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [role, setRole] = useState("assessor");
-
-  const loadUsers = () => {
-    void apiClient.getUsers(token).then(setUsers).catch((e) => onError(e.message));
-  };
-
-  useEffect(() => {
-    loadUsers();
-  }, [token]);
-
-  const handleCreateUser = async (e: FormEvent) => {
-    e.preventDefault();
-    try {
-      await apiClient.createUser(token, { email, username, password, roles: [role] });
-      setEmail("");
-      setUsername("");
-      setPassword("");
-      loadUsers();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to create user");
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      <form onSubmit={handleCreateUser} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-4 gap-3">
-        <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" required className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm" />
-        <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" required className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm" />
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password (min 8)" required className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm" />
-        <select value={role} onChange={(e) => setRole(e.target.value)} className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm">
-          <option value="admin">Admin</option>
-          <option value="lead_assessor">Lead Assessor</option>
-          <option value="assessor">Assessor</option>
-          <option value="reviewer">Reviewer</option>
-          <option value="viewer">Viewer</option>
-        </select>
-        <button type="submit" className="md:col-span-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium">
-          Create RBAC User
-        </button>
-      </form>
-
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <table className="w-full text-sm text-left">
-          <thead className="bg-slate-50 dark:bg-slate-800/50 text-xs uppercase text-slate-500">
-            <tr>
-              <th className="px-4 py-3">Username</th>
-              <th className="px-4 py-3">Email</th>
-              <th className="px-4 py-3">Roles</th>
-              <th className="px-4 py-3">Active</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-            {users.map((u) => (
-              <tr key={u.id}>
-                <td className="px-4 py-3 font-medium">{u.username}</td>
-                <td className="px-4 py-3">{u.email}</td>
-                <td className="px-4 py-3 text-xs">{u.roles.join(", ")}</td>
-                <td className="px-4 py-3 text-xs">{u.is_active ? "Yes" : "No"}</td>
               </tr>
             ))}
           </tbody>

@@ -72,7 +72,39 @@ flowchart LR
 
 ## Step-by-Step Setup Guide
 
-### Option A — Docker Compose (Recommended)
+### Option A — Pure Local Python Mode (No Docker Required)
+
+**Prerequisites:** Python 3.11+ and Node.js 20+ (only needed once to build the UI bundle).
+
+1. **Install Python & Node.js on Windows (if not installed):**
+   ```powershell
+   winget install Python.Python.3.12
+   winget install OpenJS.NodeJS.LTS
+   ```
+
+2. **Open a new PowerShell window, install dependencies, and build the frontend:**
+   ```powershell
+   git clone https://github.com/tirumaniranjith-web/VulnSentinel.git
+   cd VulnSentinel
+   .\deployment\windows\setup.ps1
+   ```
+
+3. **Run VulnSentinel with a single command (zero Docker, zero Redis/Postgres, no login screen):**
+   ```powershell
+   .\.venv\Scripts\python.exe run.py
+   ```
+   - Uses local SQLite (`./data/vulnsentinel.db`) and an in-process background scan runner.
+   - Automatically runs built-in crawlers/analyzers plus any external CLI tools detected on `PATH`.
+   - Opens `http://127.0.0.1:8000` directly into the **VulnSentinel Local Workbench** with a live scan status window.
+
+4. **Run the automated test suite:**
+   ```powershell
+   .\.venv\Scripts\pytest.exe -v
+   ```
+
+---
+
+### Option B — Docker Compose (All Services + OWASP ZAP Sidecar)
 
 **Prerequisites:** [Docker Desktop](https://www.docker.com/products/docker-desktop/) running on Windows, macOS, or Linux.
 
@@ -139,15 +171,16 @@ flowchart LR
 
 ---
 
-## First-Time Usage Walkthrough
+## Quick Usage Walkthrough
 
-1. **Sign In:** Open `http://localhost:5173` and log in with `admin` / `ChangeMeNow!123`.
-2. **Create a Project:** Go to **Projects & Scope**, enter a **Project Name** and **Client Name**, and click **Create Project**.
-3. **Configure Scope Rules (Mandatory):** Under **Scope Enforcement Rules**, add at least one `include` rule (for example, `domain = app.example.com`). Assessments fail closed with `403 scope_violation` unless the target matches an active `include` rule and no `exclude` rule.
-4. **Register a Target:** Under **Registered Targets**, select `web`, `api`, `android`, `ios`, or `thick_client` and enter the target URL or artifact path.
-5. **Run an Assessment:** Open the matching assessment page (**Web Security**, **API Security**, etc.), select the project, target, and scan profile (`quick`, `standard`, or `deep`), and click **Start Assessment**. *(High-impact / `deep` profiles require `admin` or `lead_assessor` role plus an explicit RoE reference.)*
-6. **Review Findings & Evidence:** Open **Vulnerability Intel** to click any finding for its Deep-Dive view (CVSS v3.1, CWE/OWASP, remediation, evidence download, status updates, and retest tracking).
-7. **Export Reports:** Go to **Reporting Center**, select a template (`Consolidated`, `Web`, `API`, `Android`, `iOS`, or `Thick Client`) and format (`PDF`, `DOCX`, `JSON`, or `CSV`), and click **Generate CERT-In-Style Report**.
+1. **Direct Launch (No Login Wall):** Opening `http://127.0.0.1:8000` (or `http://localhost:5173`) lands directly inside VulnSentinel.
+2. **Start a Scan Immediately (No Manual Scope Setup):**
+   - **Web URL Scan:** Enter any Target URL (and optional ZAP/Burp proxy) and click **Start Automatic Scan**.
+   - **API Scan:** Enter API Base URL and/or upload an OpenAPI, Swagger, Postman, or GraphQL file.
+   - **Mobile (`.apk` / `.aab` / `.ipa`):** Upload the app package directly.
+   - **Thick Client (`.exe` / `.dll` / `.msi`):** Upload the binary directly for safe static inspection.
+3. **Monitor Live Progress:** Watch the docked **Live Scan Status** window for real-time per-tool status (`queued`, `running`, `completed`, `failed`).
+4. **Target Results & Reports with Screenshots:** Open **Results by Target**, click any scanned URL or uploaded app to view its total findings list, attach PoC screenshots, and click **PDF Report** or **DOCX** to export reports with all screenshots embedded.
 
 ---
 

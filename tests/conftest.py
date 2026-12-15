@@ -28,9 +28,16 @@ def db_session(tmp_path: Path) -> Generator[Session, None, None]:
         expire_on_commit=False,
     )
     Base.metadata.create_all(bind=engine)
-    with TestingSessionLocal() as session:
-        seed_roles_and_admin(session)
-        yield session
+    import core.local_runner as local_runner_mod
+
+    orig_session_local = local_runner_mod.SessionLocal
+    local_runner_mod.SessionLocal = TestingSessionLocal
+    try:
+        with TestingSessionLocal() as session:
+            seed_roles_and_admin(session)
+            yield session
+    finally:
+        local_runner_mod.SessionLocal = orig_session_local
     Base.metadata.drop_all(bind=engine)
     engine.dispose()
 

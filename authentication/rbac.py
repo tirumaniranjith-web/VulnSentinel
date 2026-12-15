@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from authentication.security import decode_access_token
+from core.config import get_settings
 from core.exceptions import AuthenticationError, PermissionDeniedError
 from database.models import User, UserRole
 from database.session import get_db
@@ -86,8 +87,33 @@ def get_current_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> Principal:
-    """Authenticate Bearer JWT and resolve active user roles & permissions from DB."""
-    if credentials is None or credentials.scheme.lower() != "bearer":
+    """Authenticate Bearer JWT or resolve local admin principal when local_no_auth_mode is enabled."""
+    settings = get_settings()
+    if credentials is None:
+        if settings.local_no_auth_mode:
+            local_admin = db.scalar(
+                select(User).where(User.username == settings.default_admin_username)
+            )
+            if local_admin is not None:
+                return Principal(
+                    user_id=local_admin.id,
+                    username=local_admin.username,
+                    email=local_admin.email,
+                    is_superuser=True,
+                    roles=frozenset({"admin"}),
+                    permissions=frozenset(DEFAULT_ROLE_DEFINITIONS["admin"]["permissions"]),
+                )
+            return Principal(
+                user_id=UUID("00000000-0000-0000-0000-000000000001"),
+                username="local-admin",
+                email="admin@vulnsentinel.local",
+                is_superuser=True,
+                roles=frozenset({"admin"}),
+                permissions=frozenset(DEFAULT_ROLE_DEFINITIONS["admin"]["permissions"]),
+            )
+        raise AuthenticationError("Authentication credentials were not provided.")
+
+    if credentials.scheme.lower() != "bearer":
         raise AuthenticationError("Authentication credentials were not provided.")
 
     payload = decode_access_token(credentials.credentials)

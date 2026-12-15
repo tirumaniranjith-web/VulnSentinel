@@ -60,6 +60,8 @@ class CertInStyleReportGenerator(ReportGenerator):
             .options(selectinload(Finding.evidence_artifacts))
             .where(Finding.project_id == config.project_id)
         )
+        if config.target_id:
+            finding_stmt = finding_stmt.where(Finding.target_id == config.target_id)
         if config.assessment_id:
             finding_stmt = finding_stmt.where(Finding.assessment_id == config.assessment_id)
         findings = sorted(
@@ -311,6 +313,18 @@ class CertInStyleReportGenerator(ReportGenerator):
             story.append(Paragraph(f"<b>CVSS v3.1:</b> {f.cvss_v3_score or 'N/A'} | <b>CWE:</b> {f.cwe_id or 'N/A'} | <b>CVE:</b> {f.cve_id or 'N/A'}", body))
             story.append(Paragraph(f"<b>Description:</b> {f.description}", body))
             story.append(Paragraph(f"<b>Remediation:</b> {f.remediation or 'Apply recommended remediation.'}", body))
+            for ev in f.evidence_artifacts:
+                ev_path = Path(ev.storage_path)
+                if ev.artifact_type == "screenshot" and ev_path.is_file():
+                    try:
+                        img = RLImage(str(ev_path), width=420, height=240, kind="proportional")
+                        story.append(Spacer(1, 4))
+                        story.append(img)
+                        story.append(Paragraph(f"<i>Evidence Screenshot ({ev_path.name}, SHA-256: {ev.sha256_digest[:16]})</i>", body))
+                    except Exception:
+                        story.append(Paragraph(f"<b>Evidence Screenshot:</b> {ev_path.name} (SHA-256: {ev.sha256_digest[:16]})", body))
+                else:
+                    story.append(Paragraph(f"<b>Evidence [{ev.artifact_type}]:</b> SHA-256 {ev.sha256_digest[:16]}", body))
             story.append(Spacer(1, 8))
 
         def _footer(canvas, doc_obj):

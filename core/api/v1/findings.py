@@ -11,8 +11,9 @@ from authentication.rbac import Principal, require_permission
 from authentication.service import record_audit_log
 from core.exceptions import ResourceNotFoundError
 from database.base import utc_now
-from database.models import Assessment, Finding, FindingComment, FindingRetest
+from database.models import Assessment, EvidenceArtifact, Finding, FindingComment, FindingRetest
 from database.session import get_db
+from evidence_engine.store import EvidenceStore
 from scanner_adapters.burp_parser import parse_burp_xml_issues
 from vulnerability_engine.engine import VulnerabilityIntelligenceEngine
 from vulnerability_engine.schema import RetestStatus, ValidationStatus
@@ -107,6 +108,7 @@ def _serialize_finding(f: Finding, include_details: bool = False) -> dict:
 @router.get("")
 def list_findings(
     project_id: UUID | None = Query(None),
+    target_id: UUID | None = Query(None),
     assessment_id: UUID | None = Query(None),
     severity: str | None = Query(None),
     validation_status: str | None = Query(None),
@@ -116,6 +118,8 @@ def list_findings(
     stmt = select(Finding).order_by(Finding.detected_at.desc())
     if project_id:
         stmt = stmt.where(Finding.project_id == project_id)
+    if target_id:
+        stmt = stmt.where(Finding.target_id == target_id)
     if assessment_id:
         stmt = stmt.where(Finding.assessment_id == assessment_id)
     if severity:
@@ -290,3 +294,47 @@ async def import_burp_xml(
     )
     db.commit()
     return {"imported_findings": len(persisted), "scanner_source": "burp"}
+
+
+@router.post("/{finding_id}/screenshots", status_code=201)
+async def upload_finding_screenshot(
+    finding_id: UUID,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_permission("findings:triage")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Attach a PoC screenshot (PNG/JPG/WEBP) to a finding for inclusion in reports."""
+    finding = db.get(Finding, finding_id)
+    if finding is None:
+        raise ResourceNotFoundError(f"Finding '{finding_id}' not found.")
+
+    content = await file.read()
+    store = EvidenceStore()
+    filename = file.filename or "poc_screenshot.png"
+    path, digest, size = store.write_bytes(
+        project_id=finding.project_id,
+        assessment_id=finding.assessment_id,
+        filename=filename,
+        content=content,
+    )
+    artifact = EvidenceArtifact(
+        finding_id=finding.id,
+        scan_job_id=finding.scan_job_id,
+        artifact_type="screenshot",
+        storage_path=str(path),
+        sha256_digest=digest,
+        mime_type=file.content_type or "image/png",
+        size_bytes=size,
+    )
+    db.add(artifact)
+    record_audit_log(
+        db,
+        actor_id=principal.user_id,
+        action="finding.screenshot_upload",
+        resource_type="finding",
+        resource_id=str(finding_id),
+        details={"filename": filename, "sha256": digest},
+    )
+    db.commit()
+    db.refresh(artifact)
+    return {"id": str(artifact.id), "artifact_type": "screenshot", "sha256_digest": digest}

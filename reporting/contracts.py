@@ -23,6 +23,7 @@ class ReportConfig(BaseModel):
     """Configurable metadata for CERT-In-style VAPT reports."""
 
     project_id: UUID
+    target_id: UUID | None = None
     assessment_id: UUID | None = None
     template_type: ReportTemplateType
     format: ReportFormat

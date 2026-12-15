@@ -13,9 +13,10 @@ from authentication.service import record_audit_log
 from core.api.v1.schemas import AssessmentCreateRequest, AssessmentResponse
 from core.config import get_settings
 from core.exceptions import ResourceNotFoundError
+from core.local_runner import enqueue_local_assessment
 from core.orchestrator import AssessmentOrchestrator
 from database.base import utc_now
-from database.models import Assessment, ScanJob
+from database.models import Assessment, ScanJob, Target
 from database.session import get_db
 
 router = APIRouter(prefix="/assessments", tags=["assessments"])
@@ -25,6 +26,54 @@ class ExecuteAssessmentRequest(BaseModel):
     scanners: list[str] | None = None
     execute_async: bool = False
     options: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/live")
+def list_live_assessments(
+    _: Principal = Depends(require_permission("projects:read")),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    """Return active and recent assessments with per-tool live ScanJob status."""
+    assessments = list(
+        db.scalars(
+            select(Assessment)
+            .options(selectinload(Assessment.scan_jobs))
+            .order_by(Assessment.created_at.desc())
+            .limit(12)
+        )
+    )
+    output: list[dict] = []
+    for a in assessments:
+        tgt = db.get(Target, a.target_id) if a.target_id else None
+        output.append(
+            {
+                "id": str(a.id),
+                "project_id": str(a.project_id),
+                "target_id": str(a.target_id) if a.target_id else None,
+                "target_identifier": tgt.uri_or_identifier if tgt else None,
+                "name": a.name,
+                "assessment_type": a.assessment_type,
+                "profile": a.profile,
+                "status": a.status,
+                "progress_pct": a.progress_pct,
+                "started_at": a.started_at.isoformat() if a.started_at else None,
+                "completed_at": a.completed_at.isoformat() if a.completed_at else None,
+                "scan_jobs": [
+                    {
+                        "id": str(j.id),
+                        "scanner_name": j.scanner_name,
+                        "status": j.status,
+                        "exit_code": j.exit_code,
+                        "error_message": j.error_message,
+                        "metrics": j.metrics,
+                        "started_at": j.started_at.isoformat() if j.started_at else None,
+                        "completed_at": j.completed_at.isoformat() if j.completed_at else None,
+                    }
+                    for j in a.scan_jobs
+                ],
+            }
+        )
+    return output
 
 
 @router.get("", response_model=list[AssessmentResponse])
@@ -114,9 +163,20 @@ def execute_assessment(
         raise ResourceNotFoundError(f"Assessment '{assessment_id}' not found.")
 
     if payload.execute_async:
+        settings = get_settings()
+        assessment.status = "queued"
+        db.commit()
+        if settings.use_inprocess_runner:
+            enqueue_local_assessment(
+                assessment_id,
+                actor_roles=principal.roles,
+                selected_scanners=payload.scanners,
+                options=payload.options,
+            )
+            return {"assessment_id": str(assessment_id), "status": "queued"}
+
         from core.celery_app import celery_app
 
-        assessment.status = "queued"
         task = celery_app.send_task(
             "core.tasks.assessments.run_assessment",
             args=[str(assessment_id), payload.scanners, sorted(principal.roles), payload.options],

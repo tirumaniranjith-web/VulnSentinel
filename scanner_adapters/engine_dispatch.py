@@ -10,11 +10,13 @@ from core.authorization import ScanProfile
 from core.config import get_settings
 from core.scope import ScopePolicy
 from database.base import utc_now
-from database.models import Assessment, AttackSurfaceAsset, ScanJob, Target
+from database.models import Assessment, AttackSurfaceAsset, EvidenceArtifact, ScanJob, Target
+from evidence_engine.screenshots import capture_target_screenshot
 from mobile_scanner.engine import DefaultMobileScannerEngine
 from scanner_adapters.base import ScanContext
 from thickclient_scanner.engine import DefaultThickClientEngine
 from vulnerability_engine.engine import VulnerabilityIntelligenceEngine
+from web_scanner.builtin_http_audit import BuiltinWebAuditAdapter
 from web_scanner.engine import DefaultWebScannerEngine
 
 
@@ -99,29 +101,51 @@ def dispatch_domain_assessment(
         db.commit()
         executed_jobs.append({"scanner": "pe_elf_static", "status": "completed", "findings": len(findings)})
 
-    # 2. Select external adapters for the domain
-    adapter_map = {}
+    # 2. Select external + builtin adapters for the domain
+    adapter_map: dict = {}
     default_tools: list[str] = []
     if assessment.assessment_type == "web":
-        adapter_map = DefaultWebScannerEngine.ADAPTERS
+        adapter_map = {"builtin_web": BuiltinWebAuditAdapter, **DefaultWebScannerEngine.ADAPTERS}
+        default_tools = ["builtin_web"] + [
+            name
+            for name in ("zap", "wapiti", "nmap", "katana", "nuclei", "dalfox", "arjun", "testssl", "burp")
+            if adapter_map[name]().check_health().available
+        ]
+    elif assessment.assessment_type == "api":
+        adapter_map = {"builtin_web": BuiltinWebAuditAdapter, **DefaultApiScannerEngine.ADAPTERS}
         default_tools = [
             name
-            for name in ("zap", "wapiti", "nmap", "katana", "nuclei", "burp")
+            for name in ("schemathesis", "offat", "restler", "inql", "zap", "nuclei", "builtin_web")
             if adapter_map[name]().check_health().available
-        ] or ["zap", "wapiti", "nmap"]
-    elif assessment.assessment_type == "api":
-        adapter_map = DefaultApiScannerEngine.ADAPTERS
-        default_tools = ["schemathesis", "nuclei"]
+        ]
     elif assessment.assessment_type in {"android", "ios"}:
         adapter_map = DefaultMobileScannerEngine.ADAPTERS
-        default_tools = ["apkleaks"] if assessment.assessment_type == "android" else []
+        default_tools = [
+            name
+            for name in ("mobsf", "jadx", "apkleaks")
+            if adapter_map[name]().check_health().available
+        ]
     elif assessment.assessment_type == "thick_client":
         adapter_map = DefaultThickClientEngine.ADAPTERS
-        default_tools = ["winchecksec", "capa"]
+        default_tools = [
+            name
+            for name in ("winchecksec", "yara", "capa", "floss", "ghidra")
+            if adapter_map[name]().check_health().available
+        ]
 
-    tools_to_run = [t for t in (selected_scanners or default_tools) if t in adapter_map]
+    tools_to_run = [t for t in (selected_scanners if selected_scanners is not None else default_tools) if t in adapter_map]
 
-    for tool_name in tools_to_run:
+    # Attempt real Playwright screenshot capture for web targets if Chromium is available
+    captured_shot = None
+    if assessment.assessment_type == "web" and target.uri_or_identifier.startswith(("http://", "https://")):
+        captured_shot = capture_target_screenshot(
+            url=target.uri_or_identifier,
+            project_id=assessment.project_id,
+            assessment_id=assessment.id,
+        )
+
+    total_steps = max(1, len(tools_to_run))
+    for idx, tool_name in enumerate(tools_to_run, start=1):
         adapter = adapter_map[tool_name]()
         job = ScanJob(
             assessment_id=assessment.id,
@@ -199,6 +223,25 @@ def dispatch_domain_assessment(
                 evidence_bytes=evidence_bytes,
                 evidence_filename=evidence_name if evidence_bytes else None,
             )
+            if captured_shot and findings:
+                shot_path, shot_digest, shot_size = captured_shot
+                first_f = findings[0]
+                has_shot = db.query(EvidenceArtifact).filter(
+                    EvidenceArtifact.finding_id == first_f.id,
+                    EvidenceArtifact.sha256_digest == shot_digest,
+                ).first()
+                if has_shot is None:
+                    db.add(
+                        EvidenceArtifact(
+                            finding_id=first_f.id,
+                            scan_job_id=job.id,
+                            artifact_type="screenshot",
+                            storage_path=str(shot_path),
+                            sha256_digest=shot_digest,
+                            mime_type="image/png",
+                            size_bytes=shot_size,
+                        )
+                    )
             total_findings += len(findings)
             if raw_out.exit_code != 0 and not vuln_records and not asset_records:
                 job.status = "failed"
@@ -208,6 +251,7 @@ def dispatch_domain_assessment(
             job.exit_code = raw_out.exit_code
             job.completed_at = utc_now()
             job.metrics = {"duration_ms": raw_out.duration_ms, "findings": len(findings)}
+            assessment.progress_pct = min(95, int((idx / total_steps) * 90) + 5)
             db.commit()
             executed_jobs.append({"scanner": tool_name, "status": job.status, "findings": len(findings)})
         except Exception as exc:

@@ -9,6 +9,7 @@ from scanner_adapters.docker_runner import DockerRunner
 from scanner_adapters.subprocess_runner import SubprocessRunner
 
 CATALOG_TOOLS: tuple[ScannerMetadata, ...] = (
+    ScannerMetadata("builtin_web", "Built-in Web Crawler & HTTP Audit", "web", "subprocess", "python-httpx", ("--version",), priority=0),
     ScannerMetadata("zap", "OWASP ZAP", "web", "docker", "ghcr.io/zaproxy/zaproxy:stable", ("-version",), priority=1),
     ScannerMetadata("nuclei", "Nuclei", "web", "subprocess", "nuclei", ("-version",), priority=2),
     ScannerMetadata("semgrep", "Semgrep", "sast", "subprocess", "semgrep", ("--version",), priority=3),
@@ -54,6 +55,11 @@ class ScannerRegistry:
     def probe_tool(self, tool: ScannerMetadata) -> ScannerHealthStatus:
         """Probe whether a single scanner binary, REST sidecar, or Docker image is genuinely ready."""
         settings = get_settings()
+
+        if tool.name == "builtin_web":
+            from web_scanner.builtin_http_audit import BuiltinWebAuditAdapter
+
+            return BuiltinWebAuditAdapter().check_health()
 
         if tool.name == "zap" and settings.zap_api_url:
             from scanner_adapters.web_tools import ZapAdapter

@@ -1,19 +1,41 @@
-import { useState } from "react";
-import { apiClient, FindingDetail, FindingItem } from "../api/client";
+import { ChangeEvent, useState } from "react";
+import { apiClient, AssessmentItem, FindingDetail, FindingItem } from "../api/client";
 
 export function IntelligencePage({
   token,
+  assessments,
   findings,
   onChanged,
   onError,
 }: {
   token: string;
+  assessments: AssessmentItem[];
   findings: FindingItem[];
   onChanged: () => void;
   onError: (msg: string) => void;
 }) {
   const [selected, setSelected] = useState<FindingDetail | null>(null);
   const [commentBody, setCommentBody] = useState("");
+  const [importAssessmentId, setImportAssessmentId] = useState(assessments[0]?.id ?? "");
+  const [importMsg, setImportMsg] = useState<string | null>(null);
+
+  const handleBurpUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetAssess = assessments.find((a) => a.id === (importAssessmentId || assessments[0]?.id));
+    if (!file || !targetAssess) {
+      onError("Select an assessment before importing Burp XML.");
+      return;
+    }
+    try {
+      const res = await apiClient.importBurpXml(token, targetAssess.project_id, targetAssess.id, file);
+      setImportMsg(`Imported ${res.imported_findings} Burp Suite finding(s) & correlated.`);
+      onChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Burp XML import failed");
+    } finally {
+      e.target.value = "";
+    }
+  };
 
   const openDeepDive = async (id: string) => {
     try {
@@ -55,7 +77,26 @@ export function IntelligencePage({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+    <div className="space-y-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center gap-3 text-xs">
+        <span className="font-semibold">Import Burp Suite XML for Accuracy Correlation:</span>
+        <select
+          value={importAssessmentId || assessments[0]?.id || ""}
+          onChange={(e) => setImportAssessmentId(e.target.value)}
+          className="px-2.5 py-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
+        >
+          {assessments.map((a) => (
+            <option key={a.id} value={a.id}>{a.name} ({a.assessment_type})</option>
+          ))}
+        </select>
+        <label className="px-3 py-1.5 rounded bg-emerald-600 text-white cursor-pointer font-medium">
+          Upload Burp XML
+          <input type="file" accept=".xml" onChange={(e) => void handleBurpUpload(e)} className="hidden" />
+        </label>
+        {importMsg && <span className="text-emerald-400">{importMsg}</span>}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-50 dark:bg-slate-800/50 text-xs uppercase text-slate-500">
@@ -85,7 +126,9 @@ export function IntelligencePage({
                   <td className="px-4 py-3 font-medium">{f.title}</td>
                   <td className="px-4 py-3 text-xs">{f.validation_status}</td>
                   <td className="px-4 py-3 text-xs">{f.confidence}%</td>
-                  <td className="px-4 py-3 text-xs">{f.scanner_source}</td>
+                  <td className="px-4 py-3 text-xs">
+                    {(f.corroborated_by && f.corroborated_by.length > 0 ? f.corroborated_by : [f.scanner_source]).join(" + ")}
+                  </td>
                 </tr>
               ))
             )}
@@ -186,6 +229,7 @@ export function IntelligencePage({
           </>
         )}
       </div>
+    </div>
     </div>
   );
 }

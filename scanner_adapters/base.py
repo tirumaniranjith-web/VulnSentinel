@@ -101,7 +101,7 @@ class ScannerAdapter(ABC):
                 high_impact_authorized=context.high_impact_authorized,
                 authorization_reference=context.authorization_reference,
                 actor_roles=context.actor_roles,
-                requires_high_impact_auth=meta.requires_high_impact_auth,
+                requires_high_impact_tool=meta.requires_high_impact_auth,
             )
         )
 

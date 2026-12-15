@@ -35,7 +35,7 @@ def dispatch_domain_assessment(
     total_findings = 0
     executed_jobs: list[dict[str, Any]] = []
 
-    work_root = settings.scan_work_dir / str(assessment.project_id) / str(assessment.id)
+    work_root = settings.scan_work_dir.resolve() / str(assessment.project_id) / str(assessment.id)
     work_root.mkdir(parents=True, exist_ok=True)
 
     # 1. Built-in real static analyzers for mobile / thick_client when target is a local path
@@ -104,7 +104,11 @@ def dispatch_domain_assessment(
     default_tools: list[str] = []
     if assessment.assessment_type == "web":
         adapter_map = DefaultWebScannerEngine.ADAPTERS
-        default_tools = ["katana", "nuclei"]
+        default_tools = [
+            name
+            for name in ("zap", "wapiti", "nmap", "katana", "nuclei", "burp")
+            if adapter_map[name]().check_health().available
+        ] or ["zap", "wapiti", "nmap"]
     elif assessment.assessment_type == "api":
         adapter_map = DefaultApiScannerEngine.ADAPTERS
         default_tools = ["schemathesis", "nuclei"]
@@ -160,17 +164,30 @@ def dispatch_domain_assessment(
             vuln_records = [r for r in raw_out.parsed_records if "asset_kind" not in r]
             asset_records = [r for r in raw_out.parsed_records if "asset_kind" in r]
             for asset in asset_records:
-                db.add(
-                    AttackSurfaceAsset(
-                        project_id=assessment.project_id,
-                        assessment_id=assessment.id,
-                        asset_kind=asset["asset_kind"],
-                        identifier=asset["identifier"],
-                        metadata_json={"method": asset.get("method")},
+                exists = db.query(AttackSurfaceAsset).filter(
+                    AttackSurfaceAsset.project_id == assessment.project_id,
+                    AttackSurfaceAsset.asset_kind == asset["asset_kind"],
+                    AttackSurfaceAsset.identifier == asset["identifier"],
+                ).first()
+                if exists is None:
+                    db.add(
+                        AttackSurfaceAsset(
+                            project_id=assessment.project_id,
+                            assessment_id=assessment.id,
+                            asset_kind=asset["asset_kind"],
+                            identifier=asset["identifier"],
+                            metadata_json={"method": asset.get("method"), "source": asset.get("source")},
+                        )
                     )
-                )
 
             evidence_bytes = raw_out.stdout.encode("utf-8", errors="replace") if raw_out.stdout else None
+            evidence_name = f"{tool_name}_output.txt"
+            if not evidence_bytes and raw_out.artifact_paths:
+                first_art = raw_out.artifact_paths[0]
+                if first_art.is_file():
+                    evidence_bytes = first_art.read_bytes()
+                    evidence_name = first_art.name
+
             findings = intel.ingest_records(
                 project_id=assessment.project_id,
                 assessment_id=assessment.id,
@@ -180,15 +197,19 @@ def dispatch_domain_assessment(
                 scanner_name=tool_name,
                 raw_records=vuln_records,
                 evidence_bytes=evidence_bytes,
-                evidence_filename=f"{tool_name}_output.txt" if evidence_bytes else None,
+                evidence_filename=evidence_name if evidence_bytes else None,
             )
             total_findings += len(findings)
-            job.status = "completed"
+            if raw_out.exit_code != 0 and not vuln_records and not asset_records:
+                job.status = "failed"
+                job.error_message = (raw_out.stderr or raw_out.stdout or f"Exited with {raw_out.exit_code}")[:1000]
+            else:
+                job.status = "completed"
             job.exit_code = raw_out.exit_code
             job.completed_at = utc_now()
             job.metrics = {"duration_ms": raw_out.duration_ms, "findings": len(findings)}
             db.commit()
-            executed_jobs.append({"scanner": tool_name, "status": "completed", "findings": len(findings)})
+            executed_jobs.append({"scanner": tool_name, "status": job.status, "findings": len(findings)})
         except Exception as exc:
             job.status = "failed"
             job.error_message = str(exc)

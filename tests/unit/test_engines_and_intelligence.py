@@ -166,3 +166,36 @@ def test_correlation_dedup_and_no_auto_confirm(db_session: Session) -> None:
     assert second[0].id == first[0].id
     assert set(second[0].corroborated_by) == {"nuclei", "dalfox"}
     assert second[0].validation_status == "likely"
+
+
+def test_burp_xml_and_rest_parsers_and_proxy_helper() -> None:
+    from core.proxy_support import resolve_effective_proxy
+    from scanner_adapters.burp_parser import parse_burp_rest_issues, parse_burp_xml_issues
+
+    xml_sample = b"""<issues>
+      <issue>
+        <name>Reflected Cross Site Scripting</name>
+        <host>http://demo.vulnsentinel.test:8080</host>
+        <path>/search</path>
+        <severity>High</severity>
+        <confidence>Certain</confidence>
+        <issueDetail>Reflected XSS in q parameter</issueDetail>
+        <requestresponse>
+          <request base64="false">GET /search?q=test HTTP/1.1</request>
+          <response base64="false">HTTP/1.1 200 OK</response>
+        </requestresponse>
+      </issue>
+    </issues>"""
+    xml_records = parse_burp_xml_issues(xml_sample)
+    assert len(xml_records) == 1
+    assert xml_records[0]["scanner_source"] == "burp"
+    assert xml_records[0]["severity"] == "high"
+    assert xml_records[0]["url_or_component"] == "http://demo.vulnsentinel.test:8080/search"
+
+    rest_records = parse_burp_rest_issues(
+        {"issue_events": [{"issue": {"name": "Cookie Without HttpOnly", "severity": "medium", "origin": "http://demo.vulnsentinel.test:8080", "path": "/"}}]},
+        "http://demo.vulnsentinel.test:8080",
+    )
+    assert len(rest_records) == 1
+    assert rest_records[0]["title"] == "Cookie Without HttpOnly"
+    assert resolve_effective_proxy("http://zap:8090") == "http://zap:8090"

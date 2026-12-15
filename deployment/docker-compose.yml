@@ -39,12 +39,20 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
+      ZAP_API_URL: http://zap:8090
+      ZAP_API_KEY: ${ZAP_API_KEY:-vulnsentinel-zap-dev-key}
+      ZAP_PROXY_URL: http://zap:8090
+      SCAN_UPSTREAM_PROXY_URL: ${SCAN_UPSTREAM_PROXY_URL:-http://zap:8090}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      zap:
         condition: service_healthy
     command: >
       sh -c "vulnsentinel db init && uvicorn core.app:app --host 0.0.0.0 --port 8000"
@@ -61,12 +69,38 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
+      ZAP_API_URL: http://zap:8090
+      ZAP_API_KEY: ${ZAP_API_KEY:-vulnsentinel-zap-dev-key}
+      ZAP_PROXY_URL: http://zap:8090
+      SCAN_UPSTREAM_PROXY_URL: ${SCAN_UPSTREAM_PROXY_URL:-http://zap:8090}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      zap:
+        condition: service_healthy
     command: celery -A core.celery_app:celery_app worker --loglevel=INFO -Q default,web,api
+
+  zap:
+    image: ghcr.io/zaproxy/zaproxy:stable
+    container_name: vulnsentinel-zap
+    user: zap
+    command: >
+      zap.sh -daemon -host 0.0.0.0 -port 8090
+      -config api.addrs.addr.name=.*
+      -config api.addrs.addr.regex=true
+      -config api.key=${ZAP_API_KEY:-vulnsentinel-zap-dev-key}
+    ports:
+      - "8090:8090"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8090/JSON/core/view/version/?apikey=${ZAP_API_KEY:-vulnsentinel-zap-dev-key}')\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 25s
 
   frontend:
     build:
@@ -79,6 +113,21 @@ services:
       - "5173:5173"
     depends_on:
       - backend
+
+  demo_target:
+    image: python:3.12-slim
+    container_name: vulnsentinel-demo-target
+    profiles: ["demo"]
+    working_dir: /srv
+    volumes:
+      - ../tests/fixtures/demo_vuln_app.py:/srv/demo_vuln_app.py:ro
+    command: ["python", "/srv/demo_vuln_app.py"]
+    expose:
+      - "8080"
+    networks:
+      default:
+        aliases:
+          - demo.vulnsentinel.test
 
 volumes:
   vulnsentinel_pgdata:

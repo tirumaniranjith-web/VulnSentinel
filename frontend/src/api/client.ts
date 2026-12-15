@@ -121,7 +121,17 @@ export interface FindingItem {
   cve_id: string | null;
   owasp_category: string | null;
   analysis_mode: string;
+  corroborated_by: string[];
   detected_at: string;
+}
+
+export interface AttackSurfaceItem {
+  id: string;
+  project_id: string;
+  asset_kind: string;
+  identifier: string;
+  technologies: string[];
+  metadata: Record<string, unknown>;
 }
 
 export interface FindingDetail extends FindingItem {
@@ -230,10 +240,23 @@ export const apiClient = {
       authorization_reference?: string;
     }
   ) => apiFetch<AssessmentItem>("/api/v1/assessments", { method: "POST", body: JSON.stringify(p) }, t),
-  executeAssessment: (t: string, assessmentId: string, scanners?: string[], options?: Record<string, unknown>) =>
+  executeAssessment: (
+    t: string,
+    assessmentId: string,
+    scanners?: string[],
+    options?: Record<string, unknown>,
+    executeAsync = true
+  ) =>
     apiFetch<Record<string, unknown>>(
       `/api/v1/assessments/${assessmentId}/execute`,
-      { method: "POST", body: JSON.stringify({ scanners: scanners?.length ? scanners : null, execute_async: false, options: options ?? {} }) },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          scanners: scanners?.length ? scanners : null,
+          execute_async: executeAsync,
+          options: options ?? {},
+        }),
+      },
       t
     ),
   getFindings: (t: string, query = "") => apiFetch<FindingItem[]>(`/api/v1/findings${query}`, {}, t),
@@ -249,4 +272,22 @@ export const apiClient = {
   generateReport: (t: string, p: Record<string, unknown>) =>
     apiFetch<ReportItem>("/api/v1/reports/generate", { method: "POST", body: JSON.stringify(p) }, t),
   getAuditLogs: (t: string) => apiFetch<Array<{ id: string; action: string; resource_type: string; created_at: string; details: Record<string, unknown> }>>("/api/v1/platform/audit-logs", {}, t),
+  getAttackSurface: (t: string, projectId?: string) =>
+    apiFetch<AttackSurfaceItem[]>(`/api/v1/platform/attack-surface${projectId ? `?project_id=${projectId}` : ""}`, {}, t),
+  importBurpXml: async (t: string, projectId: string, assessmentId: string, file: File) => {
+    const fd = new FormData();
+    fd.append("project_id", projectId);
+    fd.append("assessment_id", assessmentId);
+    fd.append("file", file);
+    const resp = await fetch(`${API_BASE}/api/v1/findings/import/burp-xml`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${t}` },
+      body: fd,
+    });
+    if (!resp.ok) {
+      const errBody = await resp.json().catch(() => ({ message: resp.statusText }));
+      throw new Error(errBody.message || errBody.detail || `HTTP ${resp.status}`);
+    }
+    return resp.json() as Promise<{ imported_findings: number; scanner_source: string }>;
+  },
 };

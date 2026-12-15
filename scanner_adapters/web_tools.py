@@ -1,6 +1,7 @@
 """Real external Web, SAST, TLS, and Secrets scanner adapters."""
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -9,6 +10,9 @@ import defusedxml.ElementTree as ET
 import httpx
 
 from core.config import get_settings
+from core.exceptions import ScannerExecutionError
+from core.proxy_support import is_proxy_reachable, resolve_effective_proxy
+from scanner_adapters.burp_parser import parse_burp_rest_issues
 from scanner_adapters.base import (
     RawScannerOutput,
     ScanContext,
@@ -230,25 +234,53 @@ class WapitiAdapter(ScannerAdapter):
         self.validate_context(context)
         out_file = context.work_dir / "wapiti.json"
         args = ["-u", context.target_identifier, "-f", "json", "-o", str(out_file), "--flush-session"]
+        proxy_url = resolve_effective_proxy(context.auth_config.get("proxy_url"))
+        if proxy_url and is_proxy_reachable(proxy_url)[0]:
+            args.extend(["-p", proxy_url])
         if context.profile == "quick":
-            args.extend(["-m", "xss,sql,htaccess"])
+            args.extend(["-m", "xss,http_headers,cookieflags,backup"])
         res = SubprocessRunner.run("wapiti", args, cwd=context.work_dir, timeout_seconds=context.timeout_seconds)
         data = json.loads(out_file.read_text(encoding="utf-8")) if out_file.is_file() and out_file.stat().st_size > 0 else {}
+        classifications = data.get("classifications", {}) or {}
+        cwe_hints = {
+            "Reflected Cross Site Scripting": "CWE-79",
+            "Stored Cross Site Scripting": "CWE-79",
+            "Clickjacking Protection": "CWE-1021",
+            "HttpOnly Flag cookie": "CWE-1004",
+            "Secure Flag cookie": "CWE-614",
+            "MIME Type Confusion": "CWE-16",
+            "SQL Injection": "CWE-89",
+        }
         records: list[dict[str, Any]] = []
-        for cat, items in (data.get("vulnerabilities", {}) or {}).items():
-            for item in items:
-                records.append(
-                    {
-                        "title": cat,
-                        "description": item.get("info", cat),
-                        "severity": "high" if item.get("level", 1) >= 3 else "medium",
-                        "url_or_component": item.get("path") or context.target_identifier,
-                        "http_method": item.get("method"),
-                        "parameter": item.get("parameter"),
-                        "confidence": 65.0,
-                        "scanner_source": "wapiti",
-                    }
-                )
+        for bucket in ("vulnerabilities", "anomalies"):
+            for cat, items in (data.get(bucket, {}) or {}).items():
+                cls_info = classifications.get(cat, {}) or {}
+                for item in items:
+                    level = int(item.get("level", 1) or 1)
+                    sev = "high" if level >= 3 else ("medium" if level == 2 else "low")
+                    if "Cross Site Scripting" in cat:
+                        sev = "high"
+                    elif "HttpOnly" in cat or "Secure Flag" in cat or "Clickjacking" in cat:
+                        sev = "medium"
+                    path_part = item.get("path") or ""
+                    full_url = f"{context.target_identifier.rstrip('/')}{path_part}" if path_part.startswith("/") else context.target_identifier
+                    records.append(
+                        {
+                            "title": cat,
+                            "description": item.get("info") or cls_info.get("desc") or cat,
+                            "severity": sev,
+                            "url_or_component": full_url,
+                            "http_method": item.get("method"),
+                            "parameter": item.get("parameter"),
+                            "cwe": cwe_hints.get(cat),
+                            "reproduction_steps": item.get("curl_command") or item.get("http_request"),
+                            "actual_result": item.get("info"),
+                            "remediation": cls_info.get("sol"),
+                            "references": list((cls_info.get("ref") or {}).values()),
+                            "confidence": 75.0,
+                            "scanner_source": "wapiti",
+                        }
+                    )
         return RawScannerOutput("wapiti", res.exit_code, res.stdout, res.stderr, res.duration_ms, [out_file] if out_file.is_file() else [], records)
 
 
@@ -266,7 +298,12 @@ class NmapAdapter(ScannerAdapter):
         parsed = urlparse(context.target_identifier)
         host = parsed.hostname or context.target_identifier
         out_file = context.work_dir / "nmap.xml"
-        args = ["-sV", "-Pn", "--top-ports", "100" if context.profile == "quick" else "1000", "-oX", str(out_file), host]
+        port_args = (
+            ["-p", str(parsed.port)]
+            if (parsed.port and context.profile == "quick")
+            else ["--top-ports", "100" if context.profile == "quick" else "1000"]
+        )
+        args = ["-sV", "-Pn", *port_args, "-oX", str(out_file), host]
         res = SubprocessRunner.run("nmap", args, cwd=context.work_dir, timeout_seconds=context.timeout_seconds)
         records: list[dict[str, Any]] = []
         if out_file.is_file() and out_file.stat().st_size > 0:
@@ -392,10 +429,159 @@ class ZapAdapter(ScannerAdapter):
         return meta
 
     def check_health(self) -> ScannerHealthStatus:
+        settings = get_settings()
+        if settings.zap_api_url:
+            params = {"apikey": settings.zap_api_key} if settings.zap_api_key else {}
+            try:
+                resp = httpx.get(
+                    f"{settings.zap_api_url.rstrip('/')}/JSON/core/view/version/",
+                    params=params,
+                    timeout=5.0,
+                )
+                if resp.is_success:
+                    ver = resp.json().get("version", "unknown")
+                    return ScannerHealthStatus(
+                        name="zap",
+                        display_name="OWASP ZAP",
+                        category="web",
+                        execution_mode="docker",
+                        binary_or_image=settings.zap_api_url,
+                        available=True,
+                        status="ready",
+                        version=f"OWASP ZAP {ver}",
+                        message=f"REST API & Proxy active at {settings.zap_api_url}",
+                    )
+                return ScannerHealthStatus(
+                    name="zap",
+                    display_name="OWASP ZAP",
+                    category="web",
+                    execution_mode="docker",
+                    binary_or_image=settings.zap_api_url,
+                    available=False,
+                    status="error",
+                    message=f"ZAP API returned HTTP {resp.status_code}",
+                )
+            except Exception as exc:
+                return ScannerHealthStatus(
+                    name="zap",
+                    display_name="OWASP ZAP",
+                    category="web",
+                    execution_mode="docker",
+                    binary_or_image=settings.zap_api_url,
+                    available=False,
+                    status="docker_unavailable",
+                    message=f"ZAP API unreachable at {settings.zap_api_url}: {exc}",
+                )
         return _probe_from_registry("zap")
+
+    def _execute_via_api(self, context: ScanContext) -> RawScannerOutput:
+        settings = get_settings()
+        assert settings.zap_api_url
+        base = settings.zap_api_url.rstrip("/")
+        key_params = {"apikey": settings.zap_api_key} if settings.zap_api_key else {}
+        started = time.perf_counter()
+
+        with httpx.Client(timeout=30.0) as client:
+            # 1. Seed target URL in ZAP Sites tree
+            client.get(f"{base}/JSON/core/action/accessUrl/", params={**key_params, "url": context.target_identifier, "followRedirects": "true"})
+
+            # 2. Run ZAP Spider to crawl all reachable endpoints
+            spider_resp = client.get(
+                f"{base}/JSON/spider/action/scan/",
+                params={**key_params, "url": context.target_identifier, "recurse": "true"},
+            )
+            spider_resp.raise_for_status()
+            spider_id = spider_resp.json().get("scan", "0")
+            deadline = time.monotonic() + min(context.timeout_seconds, 180)
+            while time.monotonic() < deadline:
+                st = client.get(f"{base}/JSON/spider/view/status/", params={**key_params, "scanId": spider_id}).json()
+                if int(st.get("status", 0)) >= 100:
+                    break
+                time.sleep(1.0)
+
+            crawled_urls = client.get(
+                f"{base}/JSON/spider/view/results/",
+                params={**key_params, "scanId": spider_id},
+            ).json().get("results", [])
+
+            # 3. Passive scan drain or Active Scan depending on profile
+            if context.profile in {"standard", "deep"}:
+                ascan_resp = client.get(
+                    f"{base}/JSON/ascan/action/scan/",
+                    params={**key_params, "url": context.target_identifier, "recurse": "true"},
+                )
+                if ascan_resp.is_success:
+                    ascan_id = ascan_resp.json().get("scan", "0")
+                    ascan_deadline = time.monotonic() + min(context.timeout_seconds, 300)
+                    while time.monotonic() < ascan_deadline:
+                        st = client.get(f"{base}/JSON/ascan/view/status/", params={**key_params, "scanId": ascan_id}).json()
+                        if int(st.get("status", 0)) >= 100:
+                            break
+                        time.sleep(1.5)
+            else:
+                pscan_deadline = time.monotonic() + 15
+                while time.monotonic() < pscan_deadline:
+                    rem = client.get(f"{base}/JSON/pscan/view/recordsToScan/", params=key_params).json()
+                    if int(rem.get("recordsToScan", 0)) == 0:
+                        break
+                    time.sleep(0.5)
+
+            alerts = client.get(
+                f"{base}/JSON/core/view/alerts/",
+                params={**key_params, "baseurl": context.target_identifier, "start": "0", "count": "500"},
+            ).json().get("alerts", [])
+
+            out_file = context.work_dir / "zap_report.json"
+            report_payload = {"crawled_urls": crawled_urls, "alerts": alerts}
+            out_file.write_text(json.dumps(report_payload, indent=2), encoding="utf-8")
+
+            records: list[dict[str, Any]] = [
+                {
+                    "asset_kind": "endpoint",
+                    "identifier": u,
+                    "method": "GET",
+                    "source": "zap_spider",
+                }
+                for u in crawled_urls
+            ]
+            risk_map = {"High": "high", "Medium": "medium", "Low": "low", "Informational": "informational"}
+            for alert in alerts:
+                sev = risk_map.get(str(alert.get("risk", "Low")), "low")
+                msg_id = alert.get("messageId")
+                req_text = None
+                if msg_id:
+                    try:
+                        msg = client.get(f"{base}/JSON/core/view/message/", params={**key_params, "id": msg_id}).json().get("message", {})
+                        req_text = f"{msg.get('requestHeader', '')}\n{msg.get('requestBody', '')}".strip() or None
+                    except Exception:
+                        req_text = None
+                records.append(
+                    {
+                        "title": alert.get("name") or alert.get("alert", "ZAP Alert"),
+                        "description": alert.get("description") or alert.get("alert", ""),
+                        "severity": sev,
+                        "url_or_component": alert.get("url") or context.target_identifier,
+                        "http_method": alert.get("method"),
+                        "parameter": alert.get("param") or None,
+                        "cwe": f"CWE-{alert['cweid']}" if alert.get("cweid") and str(alert["cweid"]) != "-1" else None,
+                        "reproduction_steps": req_text,
+                        "actual_result": alert.get("evidence") or None,
+                        "remediation": alert.get("solution"),
+                        "references": [r for r in str(alert.get("reference", "")).splitlines() if r.strip()],
+                        "confidence": 75.0 if str(alert.get("confidence", "")).lower() in {"high", "confirmed"} else 65.0,
+                        "scanner_source": "zap",
+                    }
+                )
+
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return RawScannerOutput("zap", 0, json.dumps({"crawled_count": len(crawled_urls), "alerts_count": len(alerts)}), "", elapsed_ms, [out_file], records)
 
     def execute(self, context: ScanContext) -> RawScannerOutput:
         self.validate_context(context)
+        settings = get_settings()
+        if settings.zap_api_url:
+            return self._execute_via_api(context)
+
         out_file = context.work_dir / "zap_report.json"
         script = "zap-full-scan.py" if context.profile == "deep" else "zap-baseline.py"
         res = DockerRunner.run(
@@ -499,11 +685,34 @@ class BurpSuiteAdapter(ScannerAdapter):
         self.validate_context(context)
         settings = get_settings()
         if not settings.burp_api_url or not settings.burp_api_key:
-            raise RuntimeError("Burp Suite licensed API is not configured.")
-        resp = httpx.post(
-            f"{settings.burp_api_url.rstrip('/')}/v0.1/scan",
-            headers={"Authorization": settings.burp_api_key},
-            json={"urls": [context.target_identifier]},
-            timeout=30.0,
-        )
-        return RawScannerOutput("burp", 0 if resp.is_success else 1, resp.text, "", 0, [], [])
+            raise ScannerExecutionError("Burp Suite licensed API is not configured (BURP_API_URL, BURP_API_KEY).")
+        base = settings.burp_api_url.rstrip("/")
+        headers = {"Authorization": settings.burp_api_key}
+        started = time.perf_counter()
+
+        with httpx.Client(headers=headers, timeout=30.0) as client:
+            start_resp = client.post(f"{base}/v0.1/scan", json={"urls": [context.target_identifier]})
+            start_resp.raise_for_status()
+
+            location = start_resp.headers.get("Location") or ""
+            task_id = location.rstrip("/").split("/")[-1] if location else None
+            if not task_id and start_resp.text.strip().startswith("{"):
+                task_id = str(start_resp.json().get("task_id") or "")
+
+            scan_payload: dict[str, Any] = {}
+            if task_id:
+                deadline = time.monotonic() + min(context.timeout_seconds, 300)
+                while time.monotonic() < deadline:
+                    poll = client.get(f"{base}/v0.1/scan/{task_id}")
+                    if poll.is_success:
+                        scan_payload = poll.json()
+                        status = str(scan_payload.get("scan_status", "")).lower()
+                        if status in {"succeeded", "failed", "cancelled"}:
+                            break
+                    time.sleep(2.0)
+
+        out_file = context.work_dir / "burp_report.json"
+        out_file.write_text(json.dumps(scan_payload or {"raw": start_resp.text}, indent=2), encoding="utf-8")
+        records = parse_burp_rest_issues(scan_payload, context.target_identifier)
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return RawScannerOutput("burp", 0, json.dumps(scan_payload), "", elapsed_ms, [out_file], records)

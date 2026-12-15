@@ -9,6 +9,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
+    nmap \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml requirements.txt README.md ./
@@ -26,7 +27,7 @@ COPY reporting/ ./reporting/
 COPY cli/ ./cli/
 COPY tests/ ./tests/
 
-RUN pip install --upgrade pip && pip install ".[dev]"
+RUN pip install --upgrade pip && pip install ".[dev]" wapiti3
 
 RUN mkdir -p /app/data/artifacts /app/data/workspaces /app/data/reports
 

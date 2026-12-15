@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -11,8 +11,10 @@ from authentication.rbac import Principal, require_permission
 from authentication.service import record_audit_log
 from core.exceptions import ResourceNotFoundError
 from database.base import utc_now
-from database.models import Finding, FindingComment, FindingRetest
+from database.models import Assessment, Finding, FindingComment, FindingRetest
 from database.session import get_db
+from scanner_adapters.burp_parser import parse_burp_xml_issues
+from vulnerability_engine.engine import VulnerabilityIntelligenceEngine
 from vulnerability_engine.schema import RetestStatus, ValidationStatus
 
 router = APIRouter(prefix="/findings", tags=["findings"])
@@ -249,3 +251,42 @@ def assign_finding(
     )
     db.commit()
     return {"finding_id": str(finding_id), "assigned_to": str(finding.assigned_to) if finding.assigned_to else None}
+
+
+@router.post("/import/burp-xml", status_code=201)
+async def import_burp_xml(
+    project_id: UUID = Form(...),
+    assessment_id: UUID = Form(...),
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_permission("assessments:run")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Import exported Burp Suite Pro XML issues into Vulnerability Intelligence for correlation."""
+    assessment = db.get(Assessment, assessment_id)
+    if assessment is None or assessment.project_id != project_id:
+        raise ResourceNotFoundError("Assessment not found under specified project.")
+
+    xml_bytes = await file.read()
+    raw_records = parse_burp_xml_issues(xml_bytes)
+    intel = VulnerabilityIntelligenceEngine(db)
+    persisted = intel.ingest_records(
+        project_id=project_id,
+        assessment_id=assessment_id,
+        target_id=assessment.target_id,
+        scan_job_id=None,
+        default_asset="burp-xml-import",
+        scanner_name="burp",
+        raw_records=raw_records,
+        evidence_bytes=xml_bytes,
+        evidence_filename=file.filename or "burp_export.xml",
+    )
+    record_audit_log(
+        db,
+        actor_id=principal.user_id,
+        action="finding.import_burp_xml",
+        resource_type="assessment",
+        resource_id=str(assessment_id),
+        details={"imported_count": len(persisted)},
+    )
+    db.commit()
+    return {"imported_findings": len(persisted), "scanner_source": "burp"}

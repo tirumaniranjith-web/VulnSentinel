@@ -67,10 +67,13 @@ class Settings(BaseSettings):
     # External Tool Integrations (optional, used only when configured)
     burp_api_url: str | None = None
     burp_api_key: str | None = None
+    burp_proxy_url: str | None = None
     mobsf_api_url: str | None = None
     mobsf_api_key: str | None = None
     zap_api_url: str | None = None
     zap_api_key: str | None = None
+    zap_proxy_url: str | None = None
+    scan_upstream_proxy_url: str | None = None
     epss_api_url: str = "https://api.first.org/data/v1/epss"
     nvd_api_url: str = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 

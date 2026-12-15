@@ -233,7 +233,7 @@ export default function App() {
             {section === "ios" && <AssessmentWorkspacePage token={token} domain="ios" title="iOS Security Assessment" projects={projects} assessments={assessments} onChanged={() => void loadAll(token)} onError={setError} />}
             {section === "thick_client" && <AssessmentWorkspacePage token={token} domain="thick_client" title="Thick Client Security Assessment" projects={projects} assessments={assessments} onChanged={() => void loadAll(token)} onError={setError} />}
             {section === "scanners" && <ScannersPage token={token} scanners={scanners} onRefresh={() => void loadAll(token)} onError={setError} />}
-            {section === "intelligence" && <IntelligencePage token={token} findings={findings} onChanged={() => void loadAll(token)} onError={setError} />}
+            {section === "intelligence" && <IntelligencePage token={token} assessments={assessments} findings={findings} onChanged={() => void loadAll(token)} onError={setError} />}
             {section === "evidence" && <EvidencePage evidence={evidence} />}
             {section === "reports" && <ReportingPage token={token} projects={projects} reports={reports} onChanged={() => void loadAll(token)} onError={setError} />}
             {section === "settings" && <SettingsPage token={token} onError={setError} />}

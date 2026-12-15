@@ -97,3 +97,23 @@ def test_finding_fingerprint_is_deterministic() -> None:
         cwe_id="CWE-79",
     )
     assert fp1 == fp2
+
+
+def test_scanner_adapter_validate_context_invocation(tmp_path) -> None:
+    from uuid import uuid4
+    from scanner_adapters.web_tools import WapitiAdapter
+    from scanner_adapters.base import ScanContext
+
+    adapter = WapitiAdapter()
+    ctx = ScanContext(
+        assessment_id=uuid4(),
+        scan_job_id=uuid4(),
+        project_id=uuid4(),
+        target_identifier="https://app.example.com",
+        asset_type="web",
+        profile="quick",
+        scope_policy=ScopePolicy([ScopeRuleSpec("include", "domain", "app.example.com")]),
+        actor_roles=frozenset({"assessor"}),
+        work_dir=tmp_path,
+    )
+    adapter.validate_context(ctx)

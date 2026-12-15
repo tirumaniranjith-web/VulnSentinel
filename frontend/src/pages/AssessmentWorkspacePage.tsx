@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Play } from "lucide-react";
-import { apiClient, AssessmentItem, ProjectItem, TargetItem } from "../api/client";
+import { apiClient, AssessmentItem, AttackSurfaceItem, ProjectItem, TargetItem } from "../api/client";
 
 export function AssessmentWorkspacePage({
   token,
@@ -24,6 +24,8 @@ export function AssessmentWorkspacePage({
   const [targetId, setTargetId] = useState("");
   const [name, setName] = useState("");
   const [profile, setProfile] = useState("standard");
+  const [proxyUrl, setProxyUrl] = useState(domain === "web" || domain === "api" ? "http://zap:8090" : "");
+  const [crawlResults, setCrawlResults] = useState<AttackSurfaceItem[]>([]);
   const [highImpactAuthorized, setHighImpactAuthorized] = useState(false);
   const [authRef, setAuthRef] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -39,7 +41,22 @@ export function AssessmentWorkspacePage({
       setTargets(filtered);
       setTargetId(filtered[0]?.id ?? "");
     });
-  }, [projectId, domain, token]);
+    if (domain === "web" || domain === "api") {
+      void apiClient.getAttackSurface(token, projectId).then(setCrawlResults).catch(() => setCrawlResults([]));
+    }
+  }, [projectId, domain, token, assessments.length]);
+
+  const hasActiveRun = assessments.some(
+    (a) => a.assessment_type === domain && (a.status === "queued" || a.status === "running")
+  );
+
+  useEffect(() => {
+    if (!hasActiveRun) return;
+    const timer = window.setInterval(() => {
+      onChanged();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveRun, onChanged]);
 
   const handleLaunch = async (e: FormEvent) => {
     e.preventDefault();
@@ -58,7 +75,13 @@ export function AssessmentWorkspacePage({
         authorization_reference: authRef || undefined,
       });
       setBusyId(created.id);
-      await apiClient.executeAssessment(token, created.id);
+      await apiClient.executeAssessment(
+        token,
+        created.id,
+        undefined,
+        proxyUrl.trim() ? { proxy_url: proxyUrl.trim() } : {},
+        true
+      );
       setName("");
       onChanged();
     } catch (err) {
@@ -96,6 +119,17 @@ export function AssessmentWorkspacePage({
         </div>
 
         <div className="flex flex-wrap items-center gap-4 text-xs">
+          {(domain === "web" || domain === "api") && (
+            <div className="flex items-center gap-2">
+              <span className="text-slate-500">Proxy (ZAP / Burp):</span>
+              <input
+                value={proxyUrl}
+                onChange={(e) => setProxyUrl(e.target.value)}
+                placeholder="http://zap:8090 or http://host.docker.internal:8080"
+                className="w-72 px-2.5 py-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 font-mono"
+              />
+            </div>
+          )}
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={highImpactAuthorized} onChange={(e) => setHighImpactAuthorized(e.target.checked)} />
             High-impact / active fuzzing explicitly authorized
@@ -149,6 +183,28 @@ export function AssessmentWorkspacePage({
           </tbody>
         </table>
       </div>
+
+      {(domain === "web" || domain === "api") && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <h3 className="text-sm font-semibold mb-3">
+            Crawled Endpoints & Attack Surface ({crawlResults.length})
+          </h3>
+          {crawlResults.length === 0 ? (
+            <p className="text-xs text-slate-500">No crawled endpoints recorded yet for this project.</p>
+          ) : (
+            <ul className="divide-y divide-slate-200 dark:divide-slate-800 text-xs max-h-64 overflow-y-auto">
+              {crawlResults.map((c) => (
+                <li key={c.id} className="py-2 flex items-center justify-between gap-4">
+                  <span className="font-mono break-all">{c.identifier}</span>
+                  <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 shrink-0">
+                    {String(c.metadata?.source ?? c.asset_kind)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -34,6 +34,7 @@ CATALOG_TOOLS: tuple[ScannerMetadata, ...] = (
     ScannerMetadata("objection", "Objection", "mobile_ios", "subprocess", "objection", ("version",), priority=30),
     ScannerMetadata("winchecksec", "Winchecksec", "thick_client", "subprocess", "winchecksec", ("--help",), priority=31),
     ScannerMetadata("yara", "YARA", "thick_client", "subprocess", "yara", ("--version",), priority=32),
+    ScannerMetadata("burp", "Burp Suite Pro/Enterprise", "web", "subprocess", "BURP_API_URL", ("--version",), priority=50),
 )
 
 
@@ -51,8 +52,23 @@ class ScannerRegistry:
         return self._tools.get(name)
 
     def probe_tool(self, tool: ScannerMetadata) -> ScannerHealthStatus:
-        """Probe whether a single scanner binary or Docker image is genuinely ready."""
+        """Probe whether a single scanner binary, REST sidecar, or Docker image is genuinely ready."""
         settings = get_settings()
+
+        if tool.name == "zap" and settings.zap_api_url:
+            from scanner_adapters.web_tools import ZapAdapter
+
+            return ZapAdapter().check_health()
+
+        if tool.name == "burp":
+            from scanner_adapters.web_tools import BurpSuiteAdapter
+
+            return BurpSuiteAdapter().check_health()
+
+        if tool.name == "mobsf" and settings.mobsf_api_url and settings.mobsf_api_key:
+            from scanner_adapters.mobile_tools import MobSFAdapter
+
+            return MobSFAdapter().check_health()
 
         if tool.execution_mode == "docker":
             if not settings.docker_enabled:

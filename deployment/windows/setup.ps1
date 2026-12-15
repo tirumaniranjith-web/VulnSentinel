@@ -13,13 +13,19 @@ Set-Location $ProjectRoot
 
 Write-Host "[VulnSentinel] Project root: $ProjectRoot" -ForegroundColor Cyan
 
-# Check Python
-$PythonCmd = Get-Command python -ErrorAction SilentlyContinue
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+
+# Check Python (avoid WindowsApps Store stub)
+$PythonCmd = Get-Command python -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*WindowsApps*" }
+if (-not $PythonCmd) {
+    $CandidatePy = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
+    if (Test-Path $CandidatePy) { $PythonCmd = Get-Command $CandidatePy }
+}
 if (-not $PythonCmd) {
     $PythonCmd = Get-Command py -ErrorAction SilentlyContinue
 }
 if (-not $PythonCmd) {
-    Write-Error "Python 3.11+ is required but was not found on PATH. Install Python 3.11+ and rerun."
+    Write-Error "Python 3.11+ is required. Run: winget install Python.Python.3.12"
 }
 
 if (-not (Test-Path ".venv")) {
@@ -41,8 +47,11 @@ if (-not (Test-Path ".env")) {
 
 New-Item -ItemType Directory -Force -Path "data\artifacts", "data\workspaces" | Out-Null
 
-# Check Node / npm for frontend
-$NpmCmd = Get-Command npm -ErrorAction SilentlyContinue
+# Check Node / npm.cmd for frontend (use npm.cmd to avoid PowerShell ExecutionPolicy errors)
+$NpmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+if (-not $NpmCmd -and (Test-Path "C:\Program Files\nodejs\npm.cmd")) {
+    $NpmCmd = Get-Command "C:\Program Files\nodejs\npm.cmd"
+}
 if ($NpmCmd) {
     Write-Host "[VulnSentinel] Installing and building frontend..." -ForegroundColor Yellow
     Push-Location "frontend"

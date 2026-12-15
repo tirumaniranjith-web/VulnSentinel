@@ -52,7 +52,12 @@ class ScannerRegistry:
     def get_tool(self, name: str) -> ScannerMetadata | None:
         return self._tools.get(name)
 
-    def probe_tool(self, tool: ScannerMetadata) -> ScannerHealthStatus:
+    def probe_tool(
+        self,
+        tool: ScannerMetadata,
+        *,
+        docker_status: tuple[bool, str] | None = None,
+    ) -> ScannerHealthStatus:
         """Probe whether a single scanner binary, REST sidecar, or Docker image is genuinely ready."""
         settings = get_settings()
 
@@ -88,7 +93,7 @@ class ScannerRegistry:
                     status="docker_unavailable",
                     message="Docker execution is disabled in configuration.",
                 )
-            daemon_ok, daemon_msg = DockerRunner.is_daemon_available()
+            daemon_ok, daemon_msg = docker_status if docker_status is not None else DockerRunner.is_daemon_available()
             if not daemon_ok:
                 return ScannerHealthStatus(
                     name=tool.name,
@@ -160,7 +165,9 @@ class ScannerRegistry:
 
     def probe_all(self) -> list[ScannerHealthStatus]:
         """Probe every registered tool and return live availability status."""
-        return [self.probe_tool(tool) for tool in self.list_tools()]
+        settings = get_settings()
+        docker_status = DockerRunner.is_daemon_available() if settings.docker_enabled else (False, "Disabled")
+        return [self.probe_tool(tool, docker_status=docker_status) for tool in self.list_tools()]
 
 
 @lru_cache(maxsize=1)

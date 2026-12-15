@@ -25,7 +25,7 @@ class DockerRunner:
     """Runs containerized scanners with capability drops and resource limits."""
 
     @staticmethod
-    def is_daemon_available() -> tuple[bool, str]:
+    def is_daemon_available(timeout_seconds: float = 1.5) -> tuple[bool, str]:
         """Check whether the docker CLI exists and the daemon responds."""
         docker_bin = shutil.which("docker")
         if not docker_bin:
@@ -35,7 +35,7 @@ class DockerRunner:
                 [docker_bin, "info", "--format", "{{.ServerVersion}}"],
                 capture_output=True,
                 text=True,
-                timeout=5,
+                timeout=timeout_seconds,
                 shell=False,
                 check=False,
             )
